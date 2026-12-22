@@ -196,10 +196,11 @@ def calculate_digital_fatigue(
 
     # 4. Normalized score (0 - 100)
     # Night ratio is the strongest biological fatigue driver: 45%
-    # Volume factor: 30% (normalized up to 200 events)
+    # Volume factor: 30% (events per active day, full at 150; a total would only grow with the vault)
     # Session length & density: 25%
     night_component = (night_ratio * 100.0) * 0.45
-    volume_component = min(1.0, total_events / 150.0) * 30.0
+    active_days = len({dt.date() for dt in event_dts})
+    volume_component = min(1.0, total_events / active_days / 150.0) * 30.0
     session_component = (
         0.5 * min(1.0, avg_session_events / 20.0) +
         0.5 * min(1.0, max_session_duration / 60.0)
@@ -279,7 +280,7 @@ def compute_digital_fatigue(conn: sqlite3.Connection) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# 2. FRIENDSHIP & RECIPROCITY SCORE (PAGERANK & WEIGHTED GRAPH)
+# 2. FRIENDSHIP & RECIPROCITY SCORE (WEIGHTED INTERACTIONS)
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -294,13 +295,11 @@ def calculate_friendship_scores(
     interactions: Optional[List[Dict[str, Any]]] = None,
     conn: Optional[sqlite3.Connection] = None,
     self_username: str = "self",
-    damping: float = 0.85,
-    max_iter: int = 100,
-    tol: float = 1e-6,
 ) -> List[FriendshipScore]:
-    """Calculates Friendship & Reciprocity Scores using Personalized PageRank
+    """Calculates Friendship & Reciprocity Scores from weighted interactions.
 
-    and multi-factor interaction graph.
+    The export only holds the owner's own actions, so the graph is a star and
+    PageRank on it would give the same order as these weights.
     Weights:
       - mutual_follow: 3.0
       - inbox: 4.0
@@ -363,6 +362,18 @@ def calculate_friendship_scores(
         for row in cur.fetchall():
             user_stats[row[0]]["saved"] += float(row[1])
 
+        # Post and story likes
+        cur.execute(
+            """
+            SELECT target_username, interaction_type, COUNT(*)
+            FROM interactions
+            WHERE target_username IS NOT NULL AND target_username != ''
+            GROUP BY target_username, interaction_type
+            """
+        )
+        for row in cur.fetchall():
+            user_stats[row[0]][row[1]] += float(row[2])
+
     if interactions:
         for item in interactions:
             u = item.get("username") or item.get("target")
@@ -377,75 +388,24 @@ def calculate_friendship_scores(
     if not user_stats:
         return []
 
-    # Graph Setup
-    users = sorted(user_stats.keys())
-    node_to_idx = {self_username: 0}
-    for i, u in enumerate(users, start=1):
-        node_to_idx[u] = i
-
-    n = len(node_to_idx)
-    adj = np.zeros((n, n), dtype=np.float64)
-
-    for u, stats in user_stats.items():
-        uidx = node_to_idx[u]
-        w_in = 0.0
-        w_out = 0.0
-
+    def weight(stats: Dict[str, float]) -> float:
+        w = sum(stats.get(k, 0.0) * v for k, v in interaction_weights.items() if k != "mutual_follow")
         if stats.get("mutual_follow", 0) > 0:
-            w_in += interaction_weights["mutual_follow"]
-            w_out += interaction_weights["mutual_follow"]
-        if stats.get("follower", 0) > 0:
-            w_in += 1.0
+            w += interaction_weights["mutual_follow"]
         if stats.get("following", 0) > 0:
-            w_out += 1.0
+            w += 1.0
+        return max(w, 0.1)
 
-        inbox_count = stats.get("inbox", 0.0)
-        w_in += inbox_count * (interaction_weights["inbox"] * 0.5)
-        w_out += inbox_count * (interaction_weights["inbox"] * 0.5)
-
-        story_count = stats.get("story_like", 0.0)
-        w_out += story_count * interaction_weights["story_like"]
-
-        post_count = stats.get("post_like", 0.0)
-        w_out += post_count * interaction_weights["post_like"]
-
-        view_count = stats.get("view", 0.0)
-        w_out += view_count * interaction_weights["view"]
-
-        saved_count = stats.get("saved", 0.0)
-        w_out += saved_count * interaction_weights["saved"]
-
-        adj[0, uidx] = max(w_out, 0.1)
-        adj[uidx, 0] = max(w_in, 0.1)
-
-    # Transition probability matrix
-    row_sums = adj.sum(axis=1, keepdims=True)
-    row_sums[row_sums == 0] = 1.0
-    transition_mat = adj / row_sums
-
-    # Personalized PageRank
-    p = np.zeros(n, dtype=np.float64)
-    p[0] = 1.0
-    v = np.zeros(n, dtype=np.float64)
-    v[0] = 1.0
-
-    for _ in range(max_iter):
-        p_next = damping * (transition_mat.T @ p) + (1.0 - damping) * v
-        if np.linalg.norm(p_next - p, ord=1) < tol:
-            p = p_next
-            break
-        p = p_next
-
-    user_pr_scores = p[1:]
-    max_pr = np.max(user_pr_scores) if len(user_pr_scores) > 0 and np.max(user_pr_scores) > 0 else 1.0
+    users = sorted(user_stats)
+    weights = {u: weight(user_stats[u]) for u in users}
+    max_weight = max(weights.values())
 
     results: List[FriendshipScore] = []
     for u in users:
-        uidx = node_to_idx[u]
         stats = dict(user_stats[u])
         is_mutual = mutual_status[u]
 
-        base_score = (p[uidx] / max_pr) * 80.0
+        base_score = (weights[u] / max_weight) * 80.0
         reciprocity_bonus = 20.0 if is_mutual else 0.0
         total_score = round(float(np.clip(base_score + reciprocity_bonus, 0.0, 100.0)), 2)
 
@@ -626,7 +586,7 @@ def run_kmeans(
     return labels, centers
 
 
-def compute_silhouette_score(X: np.ndarray, labels: np.ndarray) -> float:
+def compute_silhouette_score(X: np.ndarray, labels: np.ndarray, max_samples: int = 2000) -> float:
     """Computes mean Silhouette score across all samples."""
     n_samples = X.shape[0]
     unique_labels = np.unique(labels)
@@ -635,36 +595,29 @@ def compute_silhouette_score(X: np.ndarray, labels: np.ndarray) -> float:
     if n_clusters <= 1 or n_clusters >= n_samples:
         return 0.0
 
-    diff = X[:, np.newaxis, :] - X[np.newaxis, :, :]
-    dist_matrix = np.sqrt(np.sum(diff ** 2, axis=2))
+    # The distance matrix is n x n, so score a fixed-seed sample of a large vault.
+    if n_samples > max_samples:
+        idx = np.random.default_rng(42).choice(n_samples, max_samples, replace=False)
+        return compute_silhouette_score(X[idx], labels[idx], max_samples)
 
-    silhouettes = np.zeros(n_samples, dtype=np.float64)
+    sq = np.sum(X ** 2, axis=1)
+    dist_matrix = np.sqrt(np.maximum(sq[:, None] + sq[None, :] - 2.0 * (X @ X.T), 0.0))
+    np.fill_diagonal(dist_matrix, 0.0)
 
-    for i in range(n_samples):
-        own_cluster = labels[i]
-        own_members = np.where(labels == own_cluster)[0]
+    members = labels[:, None] == unique_labels[None, :]
+    sizes = members.sum(axis=0)
+    sums = dist_matrix @ members
+    own = np.argmax(members, axis=1)
+    rows = np.arange(n_samples)
 
-        if len(own_members) <= 1:
-            silhouettes[i] = 0.0
-            continue
-
-        a_i = np.sum(dist_matrix[i, own_members]) / (len(own_members) - 1)
-
-        b_i = float("inf")
-        for other_cluster in unique_labels:
-            if other_cluster == own_cluster:
-                continue
-            other_members = np.where(labels == other_cluster)[0]
-            if len(other_members) == 0:
-                continue
-            mean_dist = np.mean(dist_matrix[i, other_members])
-            if mean_dist < b_i:
-                b_i = mean_dist
-
-        denom = max(a_i, b_i)
-        silhouettes[i] = (b_i - a_i) / denom if denom > 0 else 0.0
-
-    return float(np.mean(silhouettes))
+    a = sums[rows, own] / np.maximum(sizes[own] - 1, 1)
+    means = sums / sizes
+    means[rows, own] = np.inf
+    b = means.min(axis=1)
+    denom = np.maximum(a, b)
+    scores = np.divide(b - a, denom, out=np.zeros(n_samples), where=denom > 0)
+    scores[sizes[own] <= 1] = 0.0
+    return float(np.mean(scores))
 
 
 def cluster_content_interests(
@@ -777,8 +730,8 @@ def cluster_content_interests(
     )
 
 
-def compute_content_clusters(conn: sqlite3.Connection, k_clusters: int = 4) -> List[Dict[str, Any]]:
-    """Compatibility wrapper for database content clustering."""
+def compute_content_clusters(conn: sqlite3.Connection, k_clusters: Optional[int] = None) -> List[Dict[str, Any]]:
+    """Clusters the vault's captions. Without k_clusters the silhouette score picks k."""
     cur = conn.cursor()
     cur.execute(
         """
@@ -800,7 +753,8 @@ def compute_content_clusters(conn: sqlite3.Connection, k_clusters: int = 4) -> L
         {"caption": r[0], "hashtags": r[1], "owner_username": r[2]}
         for r in rows
     ]
-    clustering = cluster_content_interests(posts, k_range=range(k_clusters, k_clusters + 1))
+    k_range = range(k_clusters, k_clusters + 1) if k_clusters else range(3, 9)
+    clustering = cluster_content_interests(posts, k_range=k_range)
 
     output = []
     for c in clustering.clusters:
@@ -938,3 +892,26 @@ def audit_unforgotten_interests(
         privacy_risk_level=risk_level,
         compliance_score=compliance_score,
     )
+
+
+# ---------------------------------------------------------------------------
+# 5. ALL ANALYSES (used by `instavault insights` and the HTML report)
+# ---------------------------------------------------------------------------
+
+def compute_insights(conn: sqlite3.Connection) -> Dict[str, Any]:
+    """Runs the four analyses on the vault."""
+    connected = ("mutual_follow", "following", "follower")
+    friends = [
+        f for f in calculate_friendship_scores(conn=conn)
+        if any(f.breakdown.get(k) for k in connected)
+    ]
+    deleted = [r[0] for r in conn.execute(
+        "SELECT DISTINCT caption FROM deleted_content WHERE caption IS NOT NULL AND caption != ''"
+    )]
+    advertisers = [r[0] for r in conn.execute("SELECT DISTINCT advertiser_name FROM advertisers")]
+    return {
+        "fatigue": calculate_digital_fatigue(conn=conn),
+        "friends": friends,
+        "clusters": compute_content_clusters(conn),
+        "audit": audit_unforgotten_interests(deleted, advertisers),
+    }
