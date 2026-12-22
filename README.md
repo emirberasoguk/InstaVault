@@ -3,12 +3,53 @@
 > Meta'nın periyodik olarak verdiği Instagram veri arşivlerini (HTML) yerelde toplayan,
 > işleyen ve içerik üretici / power user için anlamlı içgörüye dönüştüren açık kaynak araç.
 >
-> **Durum:** tasarım aşaması (v0.0.0). Bu README bağlayıcı teknik karar içermez.
-> Teknoloji ve yapı değişebilir. Netleşen tek şey ilkelerdir: **yerellik + gizlilik + denetlenebilirlik.**
+> **Durum:** v0.1.0, erken sürüm. Tarama, terminal paneli, HTML rapor ve yerel web arayüzü çalışıyor.
+> Değişmeyen ilkeler: **yerellik + gizlilik + denetlenebilirlik.**
 
 **Geliştirici:** Emir Bera Soğuk
-**Lisans:** MIT (planlanan)
+**Lisans:** [MIT](LICENSE)
 **Önceki not:** `../instadash.md` bu projenin ilk fikridir, hükmü bu README'ye devredilmiştir.
+
+## Bugün ne çalışıyor?
+
+Python 3.13 ve SQLite ile yazıldı. Meta'dan **HTML** biçiminde indirilen ve zip'ten çıkarılmış arşivi okur.
+
+| Komut | Ne yapar |
+| --- | --- |
+| `scan` | Arşivi tarar, `~/.local/share/instavault/vault.db` dosyasına ekler. İşlenmiş dosyayı `sha256` ile tanır ve atlar. |
+| `stats` | Kayıt sayılarını ve en çok izlenen hesapları gösterir. |
+| `social` | Seni geri takip etmeyen hesapları listeler. |
+| `tui` | Terminal paneli. `--watch` ile kendini yeniler. |
+| `report` | Tek dosyalık HTML rapor üretir. |
+| `serve` | Web arayüzünü yalnız `127.0.0.1` üzerinde açar. |
+| `systemd` | Düzenli tarama için kullanıcı servisi ve timer kurar. |
+
+Okunan veriler: izlenen videolar, görüntülenen ve kaydedilen gönderiler, takipçi ve takip edilenler,
+reklamverenler, Meta dışı etkinlik, aramalar, beğeniler ve silinen içerik.
+
+**Henüz yok:**
+
+- Oturum tabanlı yorgunluk skoru, arkadaşlık skoru (PageRank), içerik kümeleme ve silinen ilgi alanı
+  denetimi `analytics.py` içinde yazılı, ama hiçbir komuta bağlı değil.
+- Hassas alan maskeleme ve `--include-private`. Rapor kullanıcı adlarını açık gösterir, paylaşmadan önce bak.
+- Google Drive ve e-posta kaynakları.
+
+### Hızlı başlangıç
+
+[uv](https://docs.astral.sh/uv/) gerekir.
+
+```bash
+git clone https://github.com/emirberasoguk/InstaVault.git
+cd InstaVault
+uv run instavault scan --input ~/Downloads/instagram-arsivi
+uv run instavault tui
+uv run instavault report -o rapor.html
+uv run instavault serve    # http://127.0.0.1:4173
+```
+
+Testler: `uv run pytest`
+
+Aşağısı projenin tasarım notlarıdır; orada geçen her şey henüz kodda yoktur.
 
 ---
 
@@ -198,21 +239,12 @@ ML olgunluğu tek başına karar vermez; bu ölçekte (MB'lar) deterministik + h
 
 ## 6. Yol haritası (taslak)
 
-- [ ] Faz-0: `scan + parse (videos_watched/saved/following) + vault.db + test`
-- [ ] Faz-1: TUI + statik rapor
-- [ ] Faz-2: Drive pull + systemd timer + interaktif web (küme grafiği)
+- [x] Faz-0: `scan + parse (videos_watched/saved/following) + vault.db + test`
+- [x] Faz-1: TUI + statik rapor
+- [x] Faz-2a: systemd timer + yerel web arayüzü
+- [ ] Faz-2b: Drive pull + web'de küme grafiği
 - [ ] Faz-3: Mail ingest + ML kümeleri + run karşılaştırma
 - [ ] Faz-4: PII dashboard, shop/müzik zevki, gece skoru
-
-## 7. Hızlı başlangıç (ileride doldurulacak)
-
-```bash
-# planlanan CLI, henüz yok
-vault scan  --input ~/Desktop/İnstagram\ Ham\ Veri
-vault tui
-vault report --format html -o rapor.html
-vault serve  --bind 127.0.0.1:4173
-```
 
 ---
 
