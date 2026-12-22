@@ -164,6 +164,60 @@ def cmd_social(args: argparse.Namespace) -> None:
         console.print(f"[dim]... ve {len(not_following_back) - args.limit} hesap daha (hepsini görmek için --limit parametresi verin)[/dim]")
 
 
+def cmd_insights(args: argparse.Namespace) -> None:
+    from rich.markup import escape
+
+    from instavault.analytics import compute_insights
+
+    db_path = Path(args.db).expanduser().resolve() if args.db else DEFAULT_DB_PATH
+    if not db_path.exists():
+        console.print(f"[bold red]Hata:[/bold red] Veritabanı bulunamadı: {db_path}. Önce 'scan' çalıştırın.")
+        sys.exit(1)
+
+    with console.status("[bold green]Analizler hesaplanıyor...[/bold green]"):
+        data = compute_insights(init_db(db_path))
+
+    f = data["fatigue"]
+    console.print(Panel(
+        f"Skor: [bold]{f.score}/100[/bold] ({f.level})\n"
+        f"Oturum: {f.total_sessions}, oturum başına {f.avg_session_events} içerik, en uzunu {f.max_session_duration_minutes} dk\n"
+        f"Gece (00:00-05:00): {f.night_events} içerik, %{f.night_ratio * 100:.1f}",
+        title="🌙 Yorgunluk Skoru",
+    ))
+
+    table = Table(title="🤝 En Çok Etkileşimde Olduğun Hesaplar", header_style="bold magenta")
+    table.add_column("Kullanıcı Adı", style="cyan")
+    table.add_column("Skor", justify="right")
+    table.add_column("Karşılıklı", justify="center")
+    for friend in data["friends"][: args.limit]:
+        table.add_row(escape(friend.username), f"{friend.score:.1f}", "✔" if friend.mutual_follow else "-")
+    console.print(table)
+
+    if data["clusters"]:
+        table = Table(title="🎯 İlgi Kümeleri", header_style="bold magenta")
+        table.add_column("İçerik", justify="right")
+        table.add_column("Öne Çıkan Terimler", style="cyan")
+        table.add_column("Hesaplar", style="dim")
+        for c in data["clusters"]:
+            table.add_row(str(c["document_count"]), escape(", ".join(c["top_terms"])), escape(", ".join(c["top_creators"][:3])))
+        console.print(table)
+    else:
+        console.print("[dim]İlgi kümeleri için en az 4 açıklamalı içerik gerekir.[/dim]")
+
+    audit = data["audit"]
+    table = Table(
+        title=f"🧹 Silinen İçerik / Reklamveren Eşleşmeleri ({audit.match_count})",
+        caption="Metin benzerliğidir, silinen verinin kullanıldığını kanıtlamaz.",
+        header_style="bold magenta",
+    )
+    table.add_column("Silinen İçerik", style="yellow")
+    table.add_column("Reklamveren")
+    table.add_column("Benzerlik", justify="right")
+    for m in audit.unforgotten_matches[: args.limit]:
+        table.add_row(escape(m.deleted_item[:60]), escape(m.matched_ad_target), f"%{m.similarity_score * 100:.0f}")
+    console.print(table)
+
+
 def cmd_tui(args: argparse.Namespace) -> None:
     from instavault.tui import run_tui
 
@@ -234,6 +288,12 @@ def main() -> None:
     p_social.add_argument("--db", "-d", default=None, help="SQLite veritabanı dosya yolu")
     p_social.add_argument("--limit", "-l", type=int, default=25, help="Listelenecek azami hesap sayısı")
     p_social.set_defaults(func=cmd_social)
+
+    # insights
+    p_insights = subparsers.add_parser("insights", help="Yorgunluk, etkileşim, ilgi kümeleri ve silinen içerik analizleri")
+    p_insights.add_argument("--db", "-d", default=None, help="SQLite veritabanı dosya yolu")
+    p_insights.add_argument("--limit", "-l", type=int, default=10, help="Listelenecek azami satır sayısı")
+    p_insights.set_defaults(func=cmd_insights)
 
     # tui
     p_tui = subparsers.add_parser("tui", help="Terminal kullanıcı arayüzü ve modern analitik paneli")

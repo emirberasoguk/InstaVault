@@ -14,6 +14,7 @@ from instavault.analytics import (
     compute_social_insights,
     cluster_content_interests,
     compute_content_clusters,
+    compute_insights,
     audit_unforgotten_interests,
     normalize_turkish_text,
     clean_text_tr,
@@ -365,3 +366,60 @@ def test_gdpr_unforgotten_dict_inputs():
     assert report.total_deleted_audited == 2
     assert report.total_ad_targets_audited == 2
     assert report.match_count >= 1
+
+
+# ===========================================================================
+# 5. LARGE VAULTS AND THE COMBINED INSIGHTS
+# ===========================================================================
+
+def test_silhouette_large_input_is_sampled():
+    # The old n x n x features array needed 105 GiB at this size.
+    rng = np.random.default_rng(0)
+    labels = np.repeat([0, 1], 2650)
+    X = rng.normal(0, 0.01, (5300, 500))
+    X[labels == 1, 0] += 5.0
+    assert compute_silhouette_score(X, labels) > 0.9
+
+
+def test_silhouette_known_value():
+    X = np.array([[0.0], [1.0], [10.0], [11.0]])
+    expected = np.mean([1 - 1 / 10.5, 1 - 1 / 9.5, 1 - 1 / 9.5, 1 - 1 / 10.5])
+    assert compute_silhouette_score(X, np.array([0, 0, 1, 1])) == pytest.approx(expected)
+
+
+def test_fatigue_does_not_grow_with_the_number_of_weeks():
+    day = [datetime(2026, 8, 1, 12, 0) + timedelta(minutes=30 * i) for i in range(10)]
+    weeks = [t + timedelta(days=d) for d in range(56) for t in day]
+    assert calculate_digital_fatigue(timestamps=weeks).score == calculate_digital_fatigue(timestamps=day).score
+
+
+def test_insights_command_and_report(tmp_path, monkeypatch, capsys):
+    from instavault import cli
+    from instavault.report import generate_report
+
+    db = tmp_path / "vault.db"
+    conn = init_db(db)
+    for name in ("alice", "bob"):
+        for kind in ("follower", "following"):
+            conn.execute(
+                "INSERT INTO social_connections (username, connection_type, connected_at) VALUES (?, ?, '2026-08-01')",
+                (name, kind),
+            )
+    conn.execute("INSERT INTO interactions (interaction_type, target_url, target_username, timestamp) VALUES ('story_like', 'u', 'bob', '2026-08-01')")
+    conn.execute("INSERT INTO videos_watched (url, owner_username, watched_at) VALUES ('v', 'stranger', '2026-08-01 02:00:00')")
+    conn.execute("INSERT INTO deleted_content (content_type, caption, deleted_at) VALUES ('post', '<b>Acme</b> shoes', '2026-08-01')")
+    conn.execute("INSERT INTO advertisers (advertiser_name) VALUES ('Acme')")
+    conn.commit()
+
+    data = compute_insights(conn)
+    assert [f.username for f in data["friends"]] == ["bob", "alice"]  # the story like counts, the stranger is left out
+    assert data["audit"].match_count == 1
+
+    monkeypatch.setattr("sys.argv", ["instavault", "insights", "--db", str(db)])
+    cli.main()
+    out = capsys.readouterr().out
+    assert "bob" in out and "Acme" in out
+
+    html = generate_report(db, tmp_path / "r.html").read_text(encoding="utf-8")
+    assert "@bob (karşılıklı)" in html
+    assert "<b>Acme" not in html and "&lt;b&gt;Acme" in html

@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Dict, List, Optional
 
+from instavault.analytics import compute_insights
 from instavault.db import DEFAULT_DB_PATH, init_db
 
 
@@ -140,6 +141,7 @@ def fetch_report_data(conn: sqlite3.Connection) -> Dict[str, Any]:
         "creators": creators,
         "estimated_minutes": estimated_minutes,
         "estimated_hours": estimated_hours,
+        "insights": compute_insights(conn),
     }
 
 
@@ -211,6 +213,45 @@ def render_hourly_svg(hourly_data: List[Dict[str, Any]]) -> str:
 
     svg_parts.append('</svg>')
     return "\n".join(svg_parts)
+
+
+def render_insights_html(insights: Dict[str, Any]) -> str:
+    """Yorgunluk, etkileşim, ilgi kümesi ve silinen içerik kartlarını üretir."""
+    def card(title: str, subtitle: str, rows: List[tuple[str, str]], empty: str) -> str:
+        items = "".join(
+            f'<div class="f-item"><span class="f-item-key">{escape(k)}</span>'
+            f'<span class="f-item-val">{escape(v)}</span></div>'
+            for k, v in rows
+        ) or f'<div class="card-subtitle">{escape(empty)}</div>'
+        return (
+            f'<div class="glass-card"><div class="card-header"><div><div class="card-title">{title}</div>'
+            f'<div class="card-subtitle">{subtitle}</div></div></div>'
+            f'<div class="insight-list">{items}</div></div>'
+        )
+
+    f = insights["fatigue"]
+    audit = insights["audit"]
+    return '<div class="insight-grid">' + "".join([
+        card("🌙 Yorgunluk Skoru", "Video ve gönderiler, 15 dakikalık arayla oturumlara bölündü", [
+            ("Skor", f"{f.score}/100 ({f.level})"),
+            ("Oturum sayısı", f"{f.total_sessions:,}"),
+            ("Oturum başına içerik", str(f.avg_session_events)),
+            ("En uzun oturum", f"{f.max_session_duration_minutes} dk"),
+            ("Gece (00:00-05:00)", f"%{f.night_ratio * 100:.1f}"),
+        ] if f.total_events else [], "Henüz izleme kaydı yok."),
+        card("🤝 En Çok Etkileşim", "Takip, beğeni, kaydetme ve izlemeden hesaplanır", [
+            (f"@{x.username}" + (" (karşılıklı)" if x.mutual_follow else ""), f"{x.score:.1f}")
+            for x in insights["friends"][:10]
+        ], "Henüz takip kaydı yok."),
+        card("🎯 İlgi Kümeleri", "Açıklama ve etiketlere göre gruplandı", [
+            (", ".join(c["top_terms"][:4]) or c["name"], f'{c["document_count"]:,} içerik')
+            for c in insights["clusters"]
+        ], "En az 4 açıklamalı içerik gerekir."),
+        card("🧹 Silinen İçerik / Reklamveren", "Metin benzerliğidir, silinen verinin kullanıldığını kanıtlamaz", [
+            (f"{m.deleted_item[:40]} → {m.matched_ad_target}", f"%{m.similarity_score * 100:.0f}")
+            for m in audit.unforgotten_matches[:10]
+        ], "Eşleşme bulunmadı."),
+    ]) + "</div>"
 
 
 def render_html_report(data: Dict[str, Any]) -> str:
@@ -467,6 +508,29 @@ def render_html_report(data: Dict[str, Any]) -> str:
             .main-split {{
                 grid-template-columns: 1fr;
             }}
+        }}
+
+        .insight-grid {{
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+            gap: 24px;
+            margin-bottom: 28px;
+        }}
+
+        .insight-list {{
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }}
+
+        .f-item-key {{
+            color: var(--text-muted);
+            overflow-wrap: anywhere;
+            margin-right: 12px;
+        }}
+
+        .insight-list .f-item-val {{
+            white-space: nowrap;
         }}
 
         /* Chart Section */
@@ -889,6 +953,8 @@ def render_html_report(data: Dict[str, Any]) -> str:
                 </div>
             </div>
         </div>
+
+        {render_insights_html(data["insights"])}
 
         <footer class="footer">
             <p>InstaVault &bull; Yerel ve Gizlilik Odaklı Instagram Veri Analitiği &bull; 100% Bağımsız Standalone Rapor</p>

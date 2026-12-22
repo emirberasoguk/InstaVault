@@ -19,8 +19,9 @@ Python 3.13 ve SQLite ile yazıldı. Meta'dan **HTML** biçiminde indirilen ve z
 | `scan` | Arşivi tarar, `~/.local/share/instavault/vault.db` dosyasına ekler. İşlenmiş dosyayı `sha256` ile tanır ve atlar. |
 | `stats` | Kayıt sayılarını ve en çok izlenen hesapları gösterir. |
 | `social` | Seni geri takip etmeyen hesapları listeler. |
+| `insights` | Yorgunluk skoru, en çok etkileşim, ilgi kümeleri ve silinen içerik / reklamveren eşleşmeleri. |
 | `tui` | Terminal paneli. `--watch` ile kendini yeniler. |
-| `report` | Tek dosyalık HTML rapor üretir. |
+| `report` | `insights` sonuçlarını da içeren tek dosyalık HTML rapor üretir. |
 | `serve` | Web arayüzünü yalnız `127.0.0.1` üzerinde açar. |
 | `systemd` | Düzenli tarama için kullanıcı servisi ve timer kurar. |
 
@@ -29,8 +30,7 @@ reklamverenler, Meta dışı etkinlik, aramalar, beğeniler ve silinen içerik.
 
 **Henüz yok:**
 
-- Oturum tabanlı yorgunluk skoru, arkadaşlık skoru (PageRank), içerik kümeleme ve silinen ilgi alanı
-  denetimi `analytics.py` içinde yazılı, ama hiçbir komuta bağlı değil.
+- `insights` analizleri terminal panelinde ve web arayüzünde.
 - Hassas alan maskeleme ve `--include-private`. Rapor kullanıcı adlarını açık gösterir, paylaşmadan önce bak.
 - Google Drive ve e-posta kaynakları.
 
@@ -42,6 +42,7 @@ reklamverenler, Meta dışı etkinlik, aramalar, beğeniler ve silinen içerik.
 git clone https://github.com/emirberasoguk/InstaVault.git
 cd InstaVault
 uv run instavault scan --input ~/Downloads/instagram-arsivi
+uv run instavault insights
 uv run instavault tui
 uv run instavault report -o rapor.html
 uv run instavault serve    # http://127.0.0.1:4173
